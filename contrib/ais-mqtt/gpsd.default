@@ -1,0 +1,21 @@
+# Devices gpsd should collect to at boot time.
+# They need to be read/writeable, either by user gpsd or the group dialout.
+START_DAEMON="true"
+
+# Use USB hotplugging to add new USB devices automatically to the daemon
+USBAUTO="true"
+
+# Devices gpsd should collect to at boot time.
+# They need to be read/writeable, either by user gpsd or the group dialout.
+#DEVICES="/dev/ttyUSB0"
+DEVICES="/dev/gps0"
+#DEVICES=""
+
+# Other options you want to pass to gpsd
+# -n prevents gpsd from waiting for a client to start polling the GPS
+#GPSD_OPTIONS="-s 4800"
+GPSD_OPTIONS="-n"
+
+# Specify the GPSD socket
+GPSD_SOCKET="/var/run/gpsd.sock"
+

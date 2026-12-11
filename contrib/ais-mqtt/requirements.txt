@@ -1,0 +1,4 @@
+paho-mqtt>=2.0
+pyais>=2.6
+gpsd-py3
+pyserial

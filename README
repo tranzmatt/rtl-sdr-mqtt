@@ -87,3 +87,12 @@ TLS on port 8883 with certificate checking against a private CA:
 Watch the messages arrive (mosquitto-clients package):
 
     mosquitto_sub -h localhost -t 'adsb/raw' -v
+
+AIS to MQTT
+======================================================================
+
+contrib/ais-mqtt/ holds a companion bridge that publishes decoded AIS
+(ship) messages to the same broker as JSON, using the same MQTT_*
+environment variables. It takes input from AIS-catcher on an RTL-SDR
+dongle or from a dAISy receiver, and comes with a Dockerfile. See
+contrib/ais-mqtt/README.md.
