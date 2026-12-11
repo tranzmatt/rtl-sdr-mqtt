@@ -73,6 +73,7 @@
 #define MQTT_DEFAULT_KEEPALIVE  60
 #define MQTT_DEFAULT_TLS        0
 #define MQTT_DEFAULT_CA_CERT    0
+#define MQTT_DEFAULT_CA_PATH    "/etc/ssl/certs"
 #endif
 
 static pthread_t demod_thread;
@@ -106,6 +107,7 @@ struct mqtt_config {
     char *topic;
     int use_tls;
     int ca_cert;
+    char *ca_file;
     int qos;
     int keepalive;
 };
@@ -122,6 +124,7 @@ static struct mosquitto *mosq = NULL;
 void mqtt_cleanup(void) {
     if (mosq) {
         mosquitto_disconnect(mosq);
+        mosquitto_loop_stop(mosq, false);
         mosquitto_destroy(mosq);
         mosq = NULL;
     }
@@ -150,7 +153,8 @@ void usage(void)
         "\t[-W mqtt_password (default: none or MQTT_PASSWORD env var)]\n"
         "\t[-O mqtt_topic (default: adsb/raw or MQTT_TOPIC env var)]\n"
         "\t[-L enable TLS for MQTT connection (default: off or MQTT_TLS env var)]\n"
-        "\t[-C check CA CERT for MQTT connection (default: off or MQTT_CA_CERT env var)]\n"
+        "\t[-C verify the broker's TLS certificate (default: off or MQTT_CA_CERT env var)]\n"
+        "\t[-A mqtt_ca_file, CA certificate used with -C (default: system CAs in " MQTT_DEFAULT_CA_PATH " or MQTT_CA_FILE env var)]\n"
 #endif
 		"\tfilename (a '-' dumps samples to stdout)\n"
 		"\t (omitting the filename also uses stdout)\n\n"
@@ -187,10 +191,11 @@ static void sighandler(int signum)
 
 #ifdef HAVE_MQTT
 void mqtt_publish_message(const char *message) {
+    int result;
     if (!mqtt.enabled || !mosq)
         return;
-    
-    int result = mosquitto_publish(mosq, NULL, mqtt.topic, strlen(message), message, mqtt.qos, false);
+
+    result = mosquitto_publish(mosq, NULL, mqtt.topic, strlen(message), message, mqtt.qos, false);
     if (result != MOSQ_ERR_SUCCESS) {
         fprintf(stderr, "MQTT publish failed: %s\n", mosquitto_strerror(result));
     }
@@ -200,6 +205,8 @@ void mqtt_publish_message(const char *message) {
 void display(int *frame, int len)
 {
 	int i, df;
+	char adsb_msg[128] = "*";
+	char *ptr = adsb_msg + 1;  /* start after the '*' */
 	if (!short_output && len <= short_frame) {
 		return;}
 	df = (frame[0] >> 3) & 0x1f;
@@ -207,12 +214,10 @@ void display(int *frame, int len)
 		return;}
     
     // Build the message output
-    char adsb_msg[128] = "*";
-    char *ptr = adsb_msg + 1;  // Start after the '*'
 	for (i=0; i<((len+7)/8); i++) {
 		ptr += sprintf(ptr, "%02x", frame[i]);
     }
-    strcat(ptr, ";\r\n");
+    strcpy(ptr, ";\r\n");
     
     // Output to file
 	fprintf(file, "%s", adsb_msg);
@@ -220,6 +225,7 @@ void display(int *frame, int len)
     // Publish to MQTT if enabled
 #ifdef HAVE_MQTT
     if (mqtt.enabled) {
+        ptr[1] = '\0';  // MQTT payload is "*hex;" without the \r\n
         mqtt_publish_message(adsb_msg);
     }
 #endif
@@ -446,6 +452,7 @@ static void *demod_thread_fn(void *arg)
 
 #ifdef HAVE_MQTT
 int init_mqtt(void) {
+    int result;
     if (!mqtt.enabled)
         return 0;
 
@@ -459,7 +466,7 @@ int init_mqtt(void) {
     }
 
     // Set username and password if provided
-    if (mqtt.username && mqtt.password) {
+    if (mqtt.username) {
         if (mosquitto_username_pw_set(mosq, mqtt.username, mqtt.password) != MOSQ_ERR_SUCCESS) {
             fprintf(stderr, "Error setting MQTT username and password\n");
             mqtt_cleanup();
@@ -469,15 +476,30 @@ int init_mqtt(void) {
 
     // Set TLS if requested
     if (mqtt.use_tls) {
-        if (mosquitto_tls_set(mosq, NULL, NULL, NULL, NULL, NULL) != MOSQ_ERR_SUCCESS) {
-            fprintf(stderr, "Error setting MQTT TLS\n");
+        const char *ca_path;
+        // libmosquitto needs a CA file or directory even when not verifying
+        ca_path = mqtt.ca_file ? NULL : MQTT_DEFAULT_CA_PATH;
+        result = mosquitto_tls_set(mosq, mqtt.ca_file, ca_path, NULL, NULL, NULL);
+        if (result != MOSQ_ERR_SUCCESS) {
+            fprintf(stderr, "Error setting MQTT TLS: %s\n", mosquitto_strerror(result));
             mqtt_cleanup();
             return -1;
         }
+        // cert_reqs: 1 = SSL_VERIFY_PEER, 0 = SSL_VERIFY_NONE
+        result = mosquitto_tls_opts_set(mosq, mqtt.ca_cert ? 1 : 0, NULL, NULL);
+        if (result == MOSQ_ERR_SUCCESS)
+            result = mosquitto_tls_insecure_set(mosq, !mqtt.ca_cert);
+        if (result != MOSQ_ERR_SUCCESS) {
+            fprintf(stderr, "Error setting MQTT TLS options: %s\n", mosquitto_strerror(result));
+            mqtt_cleanup();
+            return -1;
+        }
+        if (!mqtt.ca_cert)
+            fprintf(stderr, "Warning: MQTT TLS enabled without certificate verification (use -C)\n");
     }
 
     // Connect to the broker
-    int result = mosquitto_connect(mosq, mqtt.host, atoi(mqtt.port), mqtt.keepalive);
+    result = mosquitto_connect(mosq, mqtt.host, atoi(mqtt.port), mqtt.keepalive);
     if (result != MOSQ_ERR_SUCCESS) {
         fprintf(stderr, "Error connecting to MQTT broker %s:%s: %s\n", 
                 mqtt.host, mqtt.port, mosquitto_strerror(result));
@@ -538,6 +560,9 @@ void init_mqtt_config(void) {
             mqtt.ca_cert= 1;
     }
     
+    if (!mqtt.ca_file)
+        mqtt.ca_file = get_env_or_default("MQTT_CA_FILE", NULL);
+
     // Set other defaults
     if (mqtt.qos == 0)
         mqtt.qos = MQTT_DEFAULT_QOS;
@@ -552,6 +577,7 @@ void cleanup_mqtt_config(void) {
     if (mqtt.username) free(mqtt.username);
     if (mqtt.password) free(mqtt.password);
     if (mqtt.topic) free(mqtt.topic);
+    if (mqtt.ca_file) free(mqtt.ca_file);
 }
 #endif
 
@@ -572,7 +598,7 @@ int main(int argc, char **argv)
 	squares_precompute();
 
 #ifdef HAVE_MQTT
-	while ((opt = getopt(argc, argv, "d:g:p:e:Q:VSTMH:P:U:W:O:L")) != -1)
+	while ((opt = getopt(argc, argv, "d:g:p:e:Q:VSTMH:P:U:W:O:LCA:")) != -1)
 #else
 	while ((opt = getopt(argc, argv, "d:g:p:e:Q:VST")) != -1)
 #endif
@@ -632,6 +658,10 @@ int main(int argc, char **argv)
             break;
         case 'C':
             mqtt.ca_cert = 1;
+            break;
+        case 'A':
+            if (mqtt.ca_file) free(mqtt.ca_file);
+            mqtt.ca_file = strdup(optarg);
             break;
 #endif
 		default:
@@ -742,10 +772,9 @@ int main(int argc, char **argv)
 
 #ifdef HAVE_MQTT
     // Clean up MQTT resources
-    if (mqtt.enabled) {
+    if (mqtt.enabled)
         mqtt_cleanup();
-        cleanup_mqtt_config();
-    }
+    cleanup_mqtt_config();
 #endif
 
 	rtlsdr_close(dev);
