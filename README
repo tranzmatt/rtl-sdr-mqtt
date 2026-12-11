@@ -4,3 +4,86 @@ turns your Realtek RTL2832 based DVB dongle into a SDR receiver
 
 For more information see:
 https://osmocom.org/projects/rtl-sdr/wiki
+
+MQTT output for rtl_adsb
+======================================================================
+
+This fork can make rtl_adsb publish each decoded ADS-B frame to an MQTT
+broker, in addition to its normal file/stdout output.
+
+Building
+--------
+
+MQTT support is off by default. Install the libmosquitto development
+package and enable it when configuring:
+
+    sudo apt install libmosquitto-dev     # Debian/Ubuntu
+    mkdir build && cd build
+    cmake -DENABLE_MQTT=ON ..
+    make
+
+Check the cmake output for "MQTT support enabled for rtl_adsb". If
+libmosquitto is not found, the build continues without MQTT and the
+MQTT options below will not be available.
+
+Options
+-------
+
+MQTT is only used when -M is given. Every other setting can come from
+a command line option or an environment variable; the option wins.
+
+    Option  Environment     Default         Meaning
+    -M                                      enable MQTT output
+    -H      MQTT_HOST       localhost       broker host
+    -P      MQTT_PORT       1883            broker port
+    -U      MQTT_USER       (none)          username
+    -W      MQTT_PASSWORD   (none)          password (optional)
+    -O      MQTT_TOPIC      adsb/raw        topic to publish to
+    -L      MQTT_TLS        off             connect with TLS
+    -C      MQTT_CA_CERT    off             verify the broker's TLS certificate
+    -A      MQTT_CA_FILE    /etc/ssl/certs  CA certificate file used with -C
+
+MQTT_TLS and MQTT_CA_CERT are turned on by "1", "true" or "yes".
+Note that -P (MQTT port) is upper case; lower case -p is the ppm error.
+
+Without -C, a TLS connection is encrypted but the broker's certificate
+is not checked, and rtl_adsb prints a warning. Use -C for a broker with
+a publicly trusted certificate, and add -A /path/to/ca.crt for one
+signed by your own CA.
+
+If the broker cannot be reached at startup, rtl_adsb reports the error
+and keeps running without MQTT.
+
+Message format
+--------------
+
+Each frame is published as one message, QoS 0, not retained, in the
+same "AVR" format that rtl_adsb prints, without the line ending:
+
+    *8d4840d6202cc371c32ce0576098;
+
+Examples
+--------
+
+Publish to a local broker:
+
+    rtl_adsb -M
+
+Publish to a remote broker with a login and a custom topic, discarding
+the normal output:
+
+    rtl_adsb -M -H broker.example.com -U adsb -W secret -O adsb/site1 > /dev/null
+
+The same using environment variables, which keeps the password off the
+command line:
+
+    export MQTT_HOST=broker.example.com MQTT_USER=adsb MQTT_PASSWORD=secret
+    rtl_adsb -M > /dev/null
+
+TLS on port 8883 with certificate checking against a private CA:
+
+    rtl_adsb -M -H broker.example.com -P 8883 -L -C -A /etc/mosquitto/ca.crt
+
+Watch the messages arrive (mosquitto-clients package):
+
+    mosquitto_sub -h localhost -t 'adsb/raw' -v
